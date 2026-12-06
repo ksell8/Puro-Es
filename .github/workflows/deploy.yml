@@ -86,7 +86,15 @@ jobs:
             echo "::error::Secrets WATCHMODE_API_KEY and TMDB_BEARER_TOKEN must be set (Settings > Secrets and variables > Actions)."
             exit 1
           fi
-          uv run scripts/update.py
+          # Keep update.py's own output in the log, and surface its errors and
+          # per-service totals as annotations (API keys stripped from URLs).
+          set +e
+          uv run scripts/update.py 2>&1 | tee "$RUNNER_TEMP/update.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          grep -E "HTTP error|Request error|Rate limited|WARNING|Skipping|Total for|Wrote|from cache" "$RUNNER_TEMP/update.log" \
+            | sed -E 's/(apiKey|api_key)=[^&[:space:]]*/\1=***/g; s/^/::notice title=update.py::/' || true
+          exit "$status"
 
       - name: Check generated data
         run: python3 scripts/check_data.py "$RUNNER_TEMP/previous-titles.json"
