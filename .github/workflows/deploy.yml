@@ -1,0 +1,170 @@
+name: Update data and deploy
+
+# Regenerates the site data (data/titles.json, data/meta.json) with
+# scripts/update.py, as in the README, and publishes the site to
+# https://trippyhippies.org/puro-es/ with s3deploy
+# (https://github.com/bep/s3deploy), run through the ksell8/s3-deploy action,
+# authenticating to AWS through GitHub OIDC. Same setup as
+# ksell8/kurts-trans-game-of-life and ksell8/trippyhippies.org.
+#
+# The run starts from the latest published titles.json (falling back to the
+# committed copy), so update.py only calls TMDB for titles it hasn't seen.
+# Pull requests run the same generation but never deploy.
+#
+# Repository secrets (Settings > Secrets and variables > Actions > Secrets):
+#   WATCHMODE_API_KEY            Watchmode API key
+#   TMDB_BEARER_TOKEN            TMDB API read access token
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   AWS_ROLE_ARN                 IAM role GitHub assumes via OIDC
+#   AWS_REGION                   region of the bucket
+#   S3_BUCKET                    bucket to upload to
+#   CLOUDFRONT_DISTRIBUTION_ID   distribution whose cache is invalidated after upload
+# All are required on main: the run fails if any of them is not set. On pull
+# requests missing secrets only skip the regeneration (with a warning).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, Mondays 09:17 UTC. Watchmode's free tier is 1,000 calls/month;
+    # one update uses about one call per page of titles per service.
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SITE_PATH: puro-es/
+  SITE_URL: https://trippyhippies.org/puro-es/
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the latest published data
+        run: |
+          if curl -fsSL --retry 3 "${SITE_URL}data/titles.json" -o "$RUNNER_TEMP/published-titles.json" \
+             && python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$RUNNER_TEMP/published-titles.json"; then
+            cp "$RUNNER_TEMP/published-titles.json" data/titles.json
+            echo "Using the published titles.json ($(wc -c < data/titles.json) bytes)"
+          else
+            echo "::warning::Could not fetch ${SITE_URL}data/titles.json; using the committed copy."
+          fi
+          cp data/titles.json "$RUNNER_TEMP/previous-titles.json"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # S3_BUCKET is deliberately not set here: update.py would then write
+      # data/ to the bucket root itself. Uploading is left to the deploy job.
+      - name: Regenerate data
+        env:
+          WATCHMODE_API_KEY: ${{ secrets.WATCHMODE_API_KEY }}
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+        run: |
+          if [ -z "$WATCHMODE_API_KEY" ] || [ -z "$TMDB_BEARER_TOKEN" ]; then
+            if [ "${{ github.event_name }}" = pull_request ]; then
+              echo "::warning::Secret WATCHMODE_API_KEY or TMDB_BEARER_TOKEN is not set (or not available to this pull request); skipping regeneration and checking the existing data."
+              exit 0
+            fi
+            echo "::error::Secrets WATCHMODE_API_KEY and TMDB_BEARER_TOKEN must be set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          uv run scripts/update.py
+
+      - name: Check generated data
+        run: python3 scripts/check_data.py "$RUNNER_TEMP/previous-titles.json"
+
+      - name: Stage site files
+        run: |
+          mkdir -p _site/data
+          cp -R index.html assets _site/
+          cp data/titles.json data/meta.json _site/data/
+          find _site -type f | sort
+
+      - name: Report missing repository variables
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          for name in AWS_ROLE_ARN AWS_REGION S3_BUCKET CLOUDFRONT_DISTRIBUTION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::warning::Repository variable $name is not set; the deploy job will fail."
+            else
+              echo "$name is set"
+            fi
+          done
+
+      # Installs s3deploy through the same action the deploy job uses, so pull
+      # requests catch a broken action pin before it reaches main.
+      - name: Check the s3-deploy action installs s3deploy
+        uses: ksell8/s3-deploy@v1
+        with:
+          install-only: true
+      - run: s3deploy -V
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: _site
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Check repository variables
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          missing=0
+          for name in AWS_ROLE_ARN AWS_REGION S3_BUCKET CLOUDFRONT_DISTRIBUTION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository variable $name is not set (Settings > Secrets and variables > Actions > Variables)."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: _site
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The s3deploy version comes from the action (its s3deploy-version/go.mod).
+      # -max-delete 0: only upload new and changed files under puro-es/, never
+      # delete anything already there.
+      - name: Deploy
+        uses: ksell8/s3-deploy@v1
+        env:
+          S3DEPLOY_SOURCE: _site
+          S3DEPLOY_BUCKET: ${{ vars.S3_BUCKET }}
+          S3DEPLOY_REGION: ${{ vars.AWS_REGION }}
+          S3DEPLOY_PATH: ${{ env.SITE_PATH }}
+        with:
+          args: -max-delete 0 -distribution-id ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }} -v
