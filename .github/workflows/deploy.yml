@@ -50,18 +50,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # titles.json and meta.json are fetched together so they stay
+      # consistent when regeneration is skipped (pull requests without secrets).
       - name: Fetch the latest published data
         run: |
-          if curl -fsSL --retry 3 "${SITE_URL}data/titles.json" -o "$RUNNER_TEMP/published-titles.json" \
-             && python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))' "$RUNNER_TEMP/published-titles.json"; then
-            cp "$RUNNER_TEMP/published-titles.json" data/titles.json
-            echo "Using the published titles.json ($(wc -c < data/titles.json) bytes)"
+          pub="$RUNNER_TEMP/published"
+          mkdir -p "$pub"
+          if curl -fsSL --retry 3 "${SITE_URL}data/titles.json" -o "$pub/titles.json" \
+             && curl -fsSL --retry 3 "${SITE_URL}data/meta.json" -o "$pub/meta.json" \
+             && python3 -c 'import json,sys; assert json.load(open(sys.argv[1])); json.load(open(sys.argv[2]))' "$pub/titles.json" "$pub/meta.json"; then
+            cp "$pub/titles.json" "$pub/meta.json" data/
+            echo "Using the published data: $(cat data/meta.json | tr -d '\n')"
           else
-            echo "::warning::Could not fetch ${SITE_URL}data/titles.json; using the committed copy."
+            echo "::warning::Could not fetch ${SITE_URL}data/titles.json and meta.json; using the committed copies."
           fi
           cp data/titles.json "$RUNNER_TEMP/previous-titles.json"
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
 
       - name: Install dependencies
         run: uv sync --locked
