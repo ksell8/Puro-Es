@@ -7,9 +7,11 @@ name: Update data and deploy
 # authenticating to AWS through GitHub OIDC. Same setup as
 # ksell8/kurts-trans-game-of-life and ksell8/trippyhippies.org.
 #
-# The run starts from the latest published titles.json (falling back to the
-# committed copy), so update.py only calls TMDB for titles it hasn't seen.
-# Pull requests run the same generation but never deploy.
+# The generated data (data/titles.json, data/meta.json) is not kept in the
+# repository: the cache job pulls the published copy from the S3 bucket
+# (pull requests, which can't assume the AWS role, read the same files
+# through the public site), so update.py only calls TMDB for titles it
+# hasn't seen. Pull requests run the same generation but never deploy.
 #
 # Repository secrets (Settings > Secrets and variables > Actions > Secrets):
 #   WATCHMODE_API_KEY            Watchmode API key
@@ -20,7 +22,8 @@ name: Update data and deploy
 #   S3_BUCKET                    bucket to upload to
 #   CLOUDFRONT_DISTRIBUTION_ID   distribution whose cache is invalidated after upload
 # All are required on main: the run fails if any of them is not set. On pull
-# requests missing secrets only skip the regeneration (with a warning).
+# requests missing secrets only skip the regeneration (with a warning) when
+# the published data could be fetched.
 
 on:
   push:
@@ -45,25 +48,77 @@ env:
   SITE_URL: https://trippyhippies.org/puro-es/
 
 jobs:
+  # Pulls the published titles.json + meta.json (the cache update.py builds
+  # on) from the bucket. Kept in its own job so the AWS credentials never
+  # reach the job that runs update.py and its dependencies.
+  cache:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      found: ${{ steps.fetch.outputs.found }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # titles.json and meta.json are fetched together so they stay
+      # consistent when regeneration is skipped (pull requests without secrets).
+      - name: Fetch the published data
+        id: fetch
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+        run: |
+          mkdir -p cache
+          ok=0
+          if [ "${{ github.event_name }}" != pull_request ] && [ -n "$S3_BUCKET" ] && [ -n "$AWS_ACCESS_KEY_ID" ]; then
+            src="s3://${S3_BUCKET}/${SITE_PATH}data/"
+            aws s3 cp "${src}titles.json" cache/titles.json --only-show-errors \
+              && aws s3 cp "${src}meta.json" cache/meta.json --only-show-errors && ok=1
+            [ "$ok" = 1 ] || echo "::warning::Could not read the data from $src (does the role allow s3:GetObject on ${SITE_PATH}data/*?); trying the public site."
+          fi
+          if [ "$ok" != 1 ]; then
+            # Pull requests can't assume the AWS role: read the same objects
+            # through the public site.
+            src="${SITE_URL}data/"
+            curl -fsSL --retry 3 "${src}titles.json" -o cache/titles.json \
+              && curl -fsSL --retry 3 "${src}meta.json" -o cache/meta.json && ok=1
+          fi
+          if [ "$ok" = 1 ] && python3 -c 'import json,sys; assert json.load(open(sys.argv[1])); json.load(open(sys.argv[2]))' cache/titles.json cache/meta.json; then
+            echo "Using the published data from $src: $(tr -d '\n' < cache/meta.json)"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -rf cache
+            echo "::warning::Could not fetch titles.json and meta.json from $src; update.py will rebuild the data from scratch (slow, many TMDB calls)."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.fetch.outputs.found == 'true'
+        with:
+          name: cache
+          path: cache
+          retention-days: 1
+
   build:
+    needs: cache
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # titles.json and meta.json are fetched together so they stay
-      # consistent when regeneration is skipped (pull requests without secrets).
-      - name: Fetch the latest published data
+      - uses: actions/download-artifact@v4
+        if: needs.cache.outputs.found == 'true'
+        with:
+          name: cache
+          path: ${{ runner.temp }}/cache
+
+      - name: Use the published data as the cache
+        if: needs.cache.outputs.found == 'true'
         run: |
-          pub="$RUNNER_TEMP/published"
-          mkdir -p "$pub"
-          if curl -fsSL --retry 3 "${SITE_URL}data/titles.json" -o "$pub/titles.json" \
-             && curl -fsSL --retry 3 "${SITE_URL}data/meta.json" -o "$pub/meta.json" \
-             && python3 -c 'import json,sys; assert json.load(open(sys.argv[1])); json.load(open(sys.argv[2]))' "$pub/titles.json" "$pub/meta.json"; then
-            cp "$pub/titles.json" "$pub/meta.json" data/
-            echo "Using the published data: $(cat data/meta.json | tr -d '\n')"
-          else
-            echo "::warning::Could not fetch ${SITE_URL}data/titles.json and meta.json; using the committed copies."
-          fi
+          cp "$RUNNER_TEMP/cache/titles.json" "$RUNNER_TEMP/cache/meta.json" data/
           cp data/titles.json "$RUNNER_TEMP/previous-titles.json"
 
       - uses: astral-sh/setup-uv@v7
@@ -79,7 +134,7 @@ jobs:
           TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
         run: |
           if [ -z "$WATCHMODE_API_KEY" ] || [ -z "$TMDB_BEARER_TOKEN" ]; then
-            if [ "${{ github.event_name }}" = pull_request ]; then
+            if [ "${{ github.event_name }}" = pull_request ] && [ -f data/titles.json ]; then
               echo "::warning::Secret WATCHMODE_API_KEY or TMDB_BEARER_TOKEN is not set (or not available to this pull request); skipping regeneration and checking the existing data."
               exit 0
             fi

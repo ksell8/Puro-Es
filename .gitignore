@@ -13,3 +13,11 @@ wheels/
 data/*.tmp
 
 .idea
+
+# macOS Finder metadata
+.DS_Store
+
+# Generated site data: the deploy workflow pulls the live copy from the S3
+# bucket and regenerates it, so it is not kept in the repository.
+data/titles.json
+data/meta.json
