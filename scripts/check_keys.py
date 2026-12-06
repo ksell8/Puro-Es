@@ -46,7 +46,14 @@ try:
 except requests.RequestException as exc:
     note(f"Watchmode /status/ failed: {type(exc).__name__}")
 
-for label, extra in (("with languages=ES,EN", {"languages": "ES,EN"}), ("without languages", {})):
+PROBES = (
+    ("without languages", {}),
+    ("languages=es,en", {"languages": "es,en"}),
+    ("languages=ES,EN", {"languages": "ES,EN"}),
+    ("languages=es", {"languages": "es"}),
+    ("languages=en", {"languages": "en"}),
+)
+for label, extra in PROBES:
     try:
         r = requests.get(
             f"{WATCHMODE_BASE}/list-titles/",

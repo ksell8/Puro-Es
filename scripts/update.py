@@ -187,7 +187,7 @@ def get_source_ids() -> dict[str, int]:
 def list_titles_for_source(source_id: int, service_name: str) -> list[dict]:
     """
     Paginate through Watchmode list-titles filtered by source_id and
-    languages ES+EN. Returns raw Watchmode title objects.
+    languages es+en. Returns raw Watchmode title objects.
     """
     all_titles: list[dict] = []
     page = 1
@@ -196,7 +196,9 @@ def list_titles_for_source(source_id: int, service_name: str) -> list[dict]:
         print(f"  Fetching page {page} for {service_name} (source_id={source_id}) …")
         params = {
             "source_ids": source_id,
-            "languages": "ES,EN",
+            # Lowercase ISO 639-1 codes: Watchmode returns 0 results for
+            # "ES,EN" (checked from CI, 2026-12-06).
+            "languages": "es,en",
             "types": "movie,tv_series",
             "limit": 250,
             "page": page,
