@@ -1,13 +1,14 @@
 """
 Sanity-check the generated site data before it is deployed.
 
-Usage: python3 scripts/check_data.py [PREVIOUS_TITLES_JSON]
+Usage: python3 scripts/check_data.py [PREVIOUS_TITLES_JSON [PREVIOUS_META_JSON]]
 
 Fails (exit 1) if data/titles.json is not a non-empty JSON list of titles,
 if data/meta.json's total doesn't match it, or, when the previously
 published titles.json is given, if the new file has lost more than half of
 its titles (e.g. Watchmode errors cut the title lists short), so a broken
-update never replaces the live data.
+update never replaces the live data. When the previously published
+meta.json is given too, it is printed next to the new one for comparison.
 """
 
 import json
@@ -45,6 +46,11 @@ def main() -> None:
                 f"(more than {int((1 - MIN_KEEP_RATIO) * 100)}%); refusing to publish"
             )
         print(f"Previous: {len(previous)} titles")
+
+    if len(sys.argv) > 2 and Path(sys.argv[2]).exists():
+        previous_meta = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        print(f"Previous meta.json: {json.dumps(previous_meta, ensure_ascii=False)}")
+        print(f"New meta.json:      {json.dumps(meta, ensure_ascii=False)}")
 
     print(f"OK: {len(titles)} titles, updated {meta['updated']}")
 

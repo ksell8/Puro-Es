@@ -485,7 +485,8 @@ def write_output(titles_iter) -> None:
     print(f"\nWrote {count} titles to {titles_path}")
 
     now = datetime.utcnow()
-    meta = {"updated": now.strftime("%B %Y"), "total": count}
+    # The data is regenerated weekly, so the day matters (e.g. "December 7, 2026").
+    meta = {"updated": f"{now:%B} {now.day}, {now.year}", "total": count}
     meta_json = json.dumps(meta, ensure_ascii=False, indent=2)
 
     if S3_BUCKET:

@@ -11,7 +11,9 @@ name: Update data and deploy
 # repository: the cache job pulls the published copy from the S3 bucket
 # (pull requests, which can't assume the AWS role, read the same files
 # through the public site), so update.py only calls TMDB for titles it
-# hasn't seen. Pull requests run the same generation but never deploy.
+# hasn't seen. Pull requests never deploy, and only regenerate the data when
+# they have the "regenerate" label (a full run takes about half an hour and
+# uses Watchmode quota); otherwise they check the published data.
 #
 # Repository secrets (Settings > Secrets and variables > Actions > Secrets):
 #   WATCHMODE_API_KEY            Watchmode API key
@@ -22,13 +24,22 @@ name: Update data and deploy
 #   S3_BUCKET                    bucket to upload to
 #   CLOUDFRONT_DISTRIBUTION_ID   distribution whose cache is invalidated after upload
 # All are required on main: the run fails if any of them is not set. On pull
-# requests missing secrets only skip the regeneration (with a warning) when
-# the published data could be fetched.
+# requests with the "regenerate" label, missing secrets only skip the
+# regeneration (with a warning) when the published data could be fetched.
+#
+# Reading the s3deploy log (-v): "skipping" means the file is unchanged,
+# "(size) ↑" / "(ETag) ↑" means it is uploaded, and "not found in source,
+# deleting" means a key under puro-es/ that the build doesn't contain (for
+# example files uploaded by hand, or the empty "puro-es/" folder objects the
+# S3 console creates) is removed. Every uploaded or deleted key is then
+# listed in the CloudFront invalidation.
 
 on:
   push:
     branches: [main]
   pull_request:
+    # labeled: adding the "regenerate" label starts a run that regenerates.
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     # Weekly, Mondays 09:17 UTC. Watchmode's free tier is 1,000 calls/month;
     # one update uses about one call per page of titles per service.
@@ -120,6 +131,7 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/cache/titles.json" "$RUNNER_TEMP/cache/meta.json" data/
           cp data/titles.json "$RUNNER_TEMP/previous-titles.json"
+          cp data/meta.json "$RUNNER_TEMP/previous-meta.json"
 
       - uses: astral-sh/setup-uv@v7
 
@@ -132,7 +144,16 @@ jobs:
         env:
           WATCHMODE_API_KEY: ${{ secrets.WATCHMODE_API_KEY }}
           TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          SKIP_GENERATION: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'regenerate') }}
         run: |
+          if [ "$SKIP_GENERATION" = true ]; then
+            if [ -f data/titles.json ] && [ -f data/meta.json ]; then
+              echo "::notice::Pull request without the \"regenerate\" label: skipping regeneration and checking the published data. Add the label to regenerate."
+              exit 0
+            fi
+            echo "::error::Could not fetch the published data to check, and this pull request has no \"regenerate\" label. Add the label to regenerate the data from scratch."
+            exit 1
+          fi
           if [ -z "$WATCHMODE_API_KEY" ] || [ -z "$TMDB_BEARER_TOKEN" ]; then
             if [ "${{ github.event_name }}" = pull_request ] && [ -f data/titles.json ]; then
               echo "::warning::Secret WATCHMODE_API_KEY or TMDB_BEARER_TOKEN is not set (or not available to this pull request); skipping regeneration and checking the existing data."
@@ -154,7 +175,7 @@ jobs:
           exit "$status"
 
       - name: Check generated data
-        run: python3 scripts/check_data.py "$RUNNER_TEMP/previous-titles.json"
+        run: python3 scripts/check_data.py "$RUNNER_TEMP/previous-titles.json" "$RUNNER_TEMP/previous-meta.json"
 
       - name: Stage site files
         run: |
