@@ -88,6 +88,8 @@ jobs:
           fi
           # Keep update.py's own output in the log, and surface its errors and
           # per-service totals as annotations (API keys stripped from URLs).
+          # Key/quota diagnostics (never prints the keys, never fails the run).
+          uv run scripts/check_keys.py || true
           set +e
           uv run scripts/update.py 2>&1 | tee "$RUNNER_TEMP/update.log"
           status=${PIPESTATUS[0]}
