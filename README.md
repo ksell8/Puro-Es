@@ -20,11 +20,12 @@ I digress.  This was made with **Claude**. The plan is to clean it up so it can 
 
 ### How to see the site
 
-The generated data isn't kept in the repository. Download the live titles first:
+The generated data isn't kept in the repository. Download the live copy first:
 
     curl -o data/titles.json https://trippyhippies.org/puro-es/data/titles.json
+    curl -o data/meta.json https://trippyhippies.org/puro-es/data/meta.json
 
-(or generate it with `uv run scripts/update.py`, see below, which also writes `data/meta.json`; without it the page just doesn't show the "Updated" date).
+(or generate it with `uv run scripts/update.py`, see below).
 
 Then locally run: python3 -m http.server 9000
 
@@ -34,7 +35,7 @@ Or go to: https://trippyhippies.org/puro-es
 
 ### Automatic updates and deployment
 
-`.github/workflows/deploy.yml` regenerates the data and deploys the site to https://trippyhippies.org/puro-es/ every Monday (09:17 UTC), on every push to `main`, and on demand (Actions > Update data and deploy > Run workflow). It starts from the published `data/titles.json`, pulled from the S3 bucket (pull requests read it from the public site instead; `data/meta.json` is not pulled, update.py rewrites it), runs `uv run scripts/update.py`, checks the result with `scripts/check_data.py` (it refuses to publish if more than half the titles disappear), and uploads `index.html`, `assets/` and `data/titles.json` + `data/meta.json` with [s3deploy](https://github.com/bep/s3deploy). Pull requests run the same generation and checks but never deploy. The deploy only touches the `puro-es/` prefix of the bucket and deletes files there that are no longer in the build. update.py strips stray whitespace and surrounding quotes from the API keys, so the secrets can be pasted as-is.
+`.github/workflows/deploy.yml` regenerates the data and deploys the site to https://trippyhippies.org/puro-es/ every Monday (09:17 UTC), on every push to `main`, and on demand (Actions > Update data and deploy > Run workflow). It starts from the published `data/titles.json` and `data/meta.json`, pulled from the S3 bucket (pull requests read them from the public site instead), runs `uv run scripts/update.py`, checks the result with `scripts/check_data.py` (it refuses to publish if more than half the titles disappear), and uploads `index.html`, `assets/` and `data/titles.json` + `data/meta.json` with [s3deploy](https://github.com/bep/s3deploy). Pull requests run the same generation and checks but never deploy. The deploy only touches the `puro-es/` prefix of the bucket and deletes files there that are no longer in the build. update.py strips stray whitespace and surrounding quotes from the API keys, so the secrets can be pasted as-is.
 
 It needs the repository secrets `WATCHMODE_API_KEY` and `TMDB_BEARER_TOKEN`, and the same repository variables as the other trippyhippies.org sites: `AWS_ROLE_ARN`, `AWS_REGION`, `S3_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`. GitHub pauses scheduled workflows after 60 days without repository activity; re-enable it from the Actions tab if that happens.
 
