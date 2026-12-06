@@ -9,7 +9,7 @@ them with metadata and poster paths from TMDB. Writes:
 Can run locally or as an AWS Lambda function. When S3_BUCKET is set,
 output is written to S3 instead of the local filesystem.
 
-Env vars required: WATCHMODE_API_KEY, TMDB_API_KEY
+Env vars required: WATCHMODE_API_KEY, TMDB_BEARER_TOKEN
 Env vars optional: S3_BUCKET (if set, write output to S3)
 """
 
@@ -27,8 +27,28 @@ import requests
 # Config
 # ---------------------------------------------------------------------------
 
-WATCHMODE_API_KEY  = os.environ.get("WATCHMODE_API_KEY")
-TMDB_BEARER_TOKEN  = os.environ.get("TMDB_BEARER_TOKEN")
+def _clean_secret(name: str) -> str | None:
+    """
+    Read an API key from the environment, tolerating how it was pasted:
+    surrounding whitespace/newlines and one pair of surrounding quotes
+    (e.g. a value copied from a .env file as "abc…") are removed.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    if name == "TMDB_BEARER_TOKEN" and value.lower().startswith("bearer "):
+        value = value[len("bearer "):].strip()
+    if value != raw:
+        print(f"Note: stripped whitespace/quotes from {name} "
+              f"({len(raw)} -> {len(value)} characters)")
+    return value
+
+
+WATCHMODE_API_KEY  = _clean_secret("WATCHMODE_API_KEY")
+TMDB_BEARER_TOKEN  = _clean_secret("TMDB_BEARER_TOKEN")
 
 if not WATCHMODE_API_KEY:
     sys.exit("WATCHMODE_API_KEY environment variable is not set.")
@@ -167,7 +187,7 @@ def get_source_ids() -> dict[str, int]:
 def list_titles_for_source(source_id: int, service_name: str) -> list[dict]:
     """
     Paginate through Watchmode list-titles filtered by source_id and
-    languages ES+EN. Returns raw Watchmode title objects.
+    languages es+en. Returns raw Watchmode title objects.
     """
     all_titles: list[dict] = []
     page = 1
@@ -176,7 +196,9 @@ def list_titles_for_source(source_id: int, service_name: str) -> list[dict]:
         print(f"  Fetching page {page} for {service_name} (source_id={source_id}) …")
         params = {
             "source_ids": source_id,
-            "languages": "ES,EN",
+            # Lowercase ISO 639-1 codes: Watchmode returns 0 results for
+            # "ES,EN" (checked from CI, 2026-12-06).
+            "languages": "es,en",
             "types": "movie,tv_series",
             "limit": 250,
             "page": page,
@@ -187,7 +209,15 @@ def list_titles_for_source(source_id: int, service_name: str) -> list[dict]:
             print(f"  HTTP error on page {page}: {exc} — stopping pagination")
             break
 
-        titles = data.get("titles", [])
+        if not isinstance(data, dict) or "titles" not in data:
+            # Watchmode reports some errors (e.g. a bad API key) in the body
+            # of a 200 response instead of an HTTP error status.
+            detail = data.get("statusMessage") if isinstance(data, dict) else None
+            print(f"  WARNING: Watchmode returned no title list on page {page} "
+                  f"for {service_name}: {detail or str(data)[:200]} — stopping pagination")
+            break
+
+        titles = data["titles"]
         all_titles.extend(titles)
         total_pages = data.get("total_pages", 1)
         print(f"    Got {len(titles)} titles (page {page}/{total_pages}, total so far: {len(all_titles)})")
